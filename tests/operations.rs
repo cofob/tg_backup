@@ -362,3 +362,61 @@ fn health_uses_newest_running_job_and_live_worker() {
         .unwrap();
     assert_eq!(a.health(900).unwrap()["healthy"], false);
 }
+
+#[test]
+fn maintenance_ends_while_another_process_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Archive::init(dir.path(), &Config::default()).unwrap();
+    a.enqueue_work("seal", "test", &json!({}), false).unwrap();
+    drop(a);
+    let catalog = dir.path().join("catalog.sqlite3");
+    let db = rusqlite::Connection::open(&catalog).unwrap();
+    // The copy of a large catalog needs many steps.
+    db.execute_batch(
+        "CREATE TABLE filler(data BLOB);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000)
+        INSERT INTO filler SELECT randomblob(4000) FROM n;",
+    )
+    .unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                db.execute(
+                    "INSERT OR REPLACE INTO checkpoints VALUES('test',random())",
+                    [],
+                )
+                .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    });
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_tg-backup"))
+        .arg("--dataset")
+        .arg(dir.path())
+        .args(["worker", "--once"])
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let finished = loop {
+        if let Some(status) = worker.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed().as_secs() >= 40 {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let _ = worker.kill();
+    let _ = worker.wait();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(
+        finished.is_some_and(|status| status.success()),
+        "the copy of the catalog starts again after each write"
+    );
+    let a = Archive::open(dir.path(), false).unwrap();
+    assert_eq!(a.work_page(0, 10).unwrap()["items"][0]["state"], "complete");
+}

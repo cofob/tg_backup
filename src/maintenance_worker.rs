@@ -14,6 +14,10 @@ pub fn execute(root: &Path, task: &Task) -> Result<Value> {
     if staging.exists() {
         std::fs::remove_dir_all(&staging)?;
     }
+    // These reads also fix the snapshot of the open transaction. Without it, SQLite starts the copy of the catalog again
+    // after each write of the coordinator, and a large copy never ends.
+    let generation = source.checkpoint("maintenance_generation")?;
+    let high = source.observation_high_water()?;
     if source.store.clickhouse().is_some() {
         drop(crate::migration::snapshot(&source, &staging)?);
     } else {
@@ -36,8 +40,6 @@ pub fn execute(root: &Path, task: &Task) -> Result<Value> {
             std::fs::hard_link(from, to)?;
         }
     }
-    let generation = source.checkpoint("maintenance_generation")?;
-    let high = source.observation_high_water()?;
     drop(source);
     let mut snapshot = Archive::open(&staging, true)?;
     let result = if task.kind == "reindex" {
