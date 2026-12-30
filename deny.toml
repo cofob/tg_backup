@@ -5,6 +5,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant/zbus_names merged into zbus 6; secret-service 5.2.0 (latest) still requires zbus 5" },
     { id = "RUSTSEC-2026-0371", reason = "zvariant/zbus_names merged into zbus 6; secret-service 5.2.0 (latest) still requires zbus 5" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant/zbus_names merged into zbus 6; secret-service 5.2.0 (latest) still requires zbus 5" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono has no known vulnerability; grammers-client 0.10 requires it, and 0.12 does not" },
 ]
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "Apache-2.0 WITH LLVM-exception", "CDLA-Permissive-2.0"]
@@ -13,6 +14,9 @@ ignore = true
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+skip = [
+    { crate = "syn@3", reason = "zbus 5.19.2 and zvariant 5.15.2 fix vulnerabilities and need syn 3; most other macros still need syn 2. It is only a build dependency" },
+]
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
