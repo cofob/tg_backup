@@ -18,6 +18,10 @@ struct Cursor {
     #[serde(default)]
     commit: Option<i64>,
 }
+/// The range of the message keys of a peer. The end is exclusive: `;` follows `:`.
+fn message_keys(peer: &str) -> (String, String) {
+    (format!("{peer}/message:"), format!("{peer}/message;"))
+}
 impl Archive {
     fn ch_query_ids(
         &self,
@@ -48,6 +52,10 @@ impl Archive {
                 ));
                 values.push(value);
             }
+        }
+        if let Some((start, end)) = q.peer.as_deref().map(message_keys) {
+            filters.push("key>=? AND key<?".into());
+            values.extend([json!(start), json!(end)]);
         }
         let source = db.source("observations", CATALOG)?;
         let revision = crate::storage::REVISION;
@@ -121,7 +129,7 @@ impl Archive {
             serde_json::from_slice::<Cursor>(&URL_SAFE_NO_PAD.decode(c)?)?
         } else {
             Cursor {
-                after: 0,
+                after: q.after.unwrap_or(0),
                 snapshot,
                 query: fingerprint.clone(),
                 dataset: dataset.clone(),
@@ -155,17 +163,33 @@ impl Archive {
         } else {
             " AND ?7 IS NULL"
         };
+        let peer_filter = if q.peer.is_some() {
+            " AND key>=?8 AND key<?9"
+        } else {
+            " AND ?8 IS NULL AND ?9 IS NULL"
+        };
+        // Without a hint, the planner reads all observations in order. Text has its own index.
+        let (table, kind_filter) = match (&q.peer, &q.kind) {
+            _ if !q.all_versions || q.text.is_some() => ("observations", "(?5 IS NULL OR kind=?5)"),
+            (Some(_), _) => (
+                "observations INDEXED BY observations_key",
+                "(?5 IS NULL OR kind=?5)",
+            ),
+            (None, Some(_)) => ("observations INDEXED BY observations_kind", "kind=?5"),
+            (None, None) => ("observations", "?5 IS NULL"),
+        };
+        let (first_key, end_key) = q.peer.as_deref().map(message_keys).unzip();
         let sql = if q.all_versions {
             format!(
-                "SELECT id FROM observations WHERE id>?1 AND id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND (?5 IS NULL OR kind=?5){index_filter} ORDER BY id LIMIT ?6"
+                "SELECT id FROM {table} WHERE id>?1 AND id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND {kind_filter}{peer_filter}{index_filter} ORDER BY id LIMIT ?6"
             )
         } else if current {
             format!(
-                "SELECT id FROM observations WHERE id IN(SELECT observation FROM heads) AND id>?1 AND id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND (?5 IS NULL OR kind=?5){index_filter} ORDER BY id LIMIT ?6"
+                "SELECT id FROM {table} WHERE id IN(SELECT observation FROM heads) AND id>?1 AND id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND {kind_filter}{peer_filter}{index_filter} ORDER BY id LIMIT ?6"
             )
         } else {
             format!(
-                "WITH ranked AS (SELECT id,key,kind,ROW_NUMBER() OVER(PARTITION BY key ORDER BY partial ASC,COALESCE(json_extract(metadata,'$.revision'),observed) DESC,id DESC) AS rank FROM observations WHERE id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND (?5 IS NULL OR kind=?5)) SELECT id FROM ranked WHERE rank=1 AND id>?1{index_filter} ORDER BY id LIMIT ?6"
+                "WITH ranked AS (SELECT id,key,kind,ROW_NUMBER() OVER(PARTITION BY key ORDER BY partial ASC,COALESCE(json_extract(metadata,'$.revision'),observed) DESC,id DESC) AS rank FROM {table} WHERE id<=?2 AND (?3 IS NULL OR observed<=?3) AND (?4 IS NULL OR key=?4) AND {kind_filter}{peer_filter}) SELECT id FROM ranked WHERE rank=1 AND id>?1{index_filter} ORDER BY id LIMIT ?6"
             )
         };
         let ids: Vec<i64> = if self.store.clickhouse().is_some() {
@@ -182,7 +206,9 @@ impl Archive {
                         q.key,
                         q.kind,
                         q.scan_limit + 1,
-                        if indexed { q.text.as_deref() } else { None }
+                        if indexed { q.text.as_deref() } else { None },
+                        first_key,
+                        end_key
                     ],
                     |r| r.get(0),
                 )?

@@ -318,6 +318,10 @@ phrase. ClickHouse does not accept FTS5 operators such as `OR`, `NEAR`, or prefi
 wildcards. Historical reads use the same native matcher; `index_history` controls
 whether they use the text index. Regex uses Rust's regex syntax. Query pages enforce record/scan limits, time and response-size budgets, and return `next_cursor`, `incomplete`, and `scanned`. Pass the exact same query with `--cursor` to continue. Cursors freeze an observation high-water mark and are invalidated by generation replacement. Exports follow cursors until complete.
 
+A page without `next_cursor` is the end of the snapshot. To read what came later, start a new query with `after` set to
+the `snapshot` of that page, and with `all_versions` to include edits and deletions. Observation sequences stay the same
+after maintenance, so this position stays valid when cursors do not.
+
 JSON/NDJSON retain all fields in the selected records. TXT/HTML are readable projections. Use `--all-versions` for complete retained history; the default query/export view is current objects.
 
 ## Read-only HTTP API

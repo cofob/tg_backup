@@ -53,6 +53,10 @@ pub struct Query {
     pub scan_limit: usize,
     #[arg(long)]
     pub cursor: Option<String>,
+    /// Return only observations after this sequence, such as the snapshot of an earlier page.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
 }
 impl Default for Query {
     fn default() -> Self {
@@ -69,6 +73,7 @@ impl Default for Query {
             limit: 100,
             scan_limit: 10000,
             cursor: None,
+            after: None,
         }
     }
 }

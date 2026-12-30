@@ -710,3 +710,86 @@ fn legacy_config_and_catalog_ids_are_preserved() {
         cleanup(&config);
     }
 }
+#[test]
+fn readers_continue_after_a_snapshot() {
+    for config in configs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut a = Archive::init(root.path(), &config).unwrap();
+        let schema = a.register_schema(1, SCHEMA).unwrap();
+        let at = 1_800_000_000_000_000;
+        let mut other = item(7, "other peer", at + 1);
+        other.key = "user:10/message:7".into();
+        a.ingest(&schema, &[item(1, "first", at), other], None)
+            .unwrap();
+        // Follows the cursor to the end and returns the texts and the position for the next time.
+        let read = |a: &Archive, after: i64, peer: Option<&str>| {
+            let mut q = Query {
+                all_versions: true,
+                limit: 1,
+                after: Some(after),
+                peer: peer.map(str::to_owned),
+                ..Default::default()
+            };
+            let mut texts = vec![];
+            loop {
+                let page = a.query(&q).unwrap();
+                for record in page.records {
+                    let text = record.data["message"].as_str().unwrap_or_default();
+                    texts.push((text.to_owned(), record.deleted));
+                }
+                q.cursor = page.next_cursor;
+                if q.cursor.is_none() {
+                    return (texts, page.snapshot);
+                }
+            }
+        };
+        let (texts, position) = read(&a, 0, None);
+        assert_eq!(
+            texts,
+            [("first".into(), false), ("other peer".into(), false)]
+        );
+        assert_eq!(read(&a, position, None), (vec![], position));
+
+        let mut deleted = item(1, "edited", at + 3);
+        deleted.deleted = true;
+        a.ingest(&schema, &[item(1, "edited", at + 2), deleted], None)
+            .unwrap();
+        a.maintain(&Maintenance {
+            apply: true,
+            seal: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let news = [("edited".to_owned(), false), ("edited".to_owned(), true)];
+        assert_eq!(read(&a, position, None).0, news);
+        // `user:1` is not a prefix of `user:10`.
+        assert_eq!(read(&a, position, Some("user:1")).0, news);
+        assert_eq!(read(&a, 0, Some("user:1")).0.len(), 3);
+        assert_eq!(read(&a, 0, Some("user:10")).0.len(), 1);
+        let mut other_kind = item(9, "other kind", at + 4);
+        other_kind.key = "user:1".into();
+        other_kind.kind = "user".into();
+        a.ingest(&schema, &[other_kind], None).unwrap();
+        for all_versions in [false, true] {
+            let page = a
+                .query(&Query {
+                    kind: Some("user".into()),
+                    all_versions,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!((page.records.len(), page.scanned), (1, 1));
+            let page = a
+                .query(&Query {
+                    peer: Some("user:10".into()),
+                    all_versions,
+                    ..Default::default()
+                })
+                .unwrap();
+            // The index finds only the messages of this peer.
+            assert_eq!((page.records.len(), page.scanned), (1, 1));
+        }
+        drop(a);
+        cleanup(&config);
+    }
+}
