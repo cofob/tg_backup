@@ -253,6 +253,8 @@ fn cli_worker_runs_in_a_separate_process_and_persists_completion() {
         .arg("--dataset")
         .arg(dir.path())
         .args(["worker", "--once"])
+        // As on a machine with many cores.
+        .env("TOKIO_WORKER_THREADS", "64")
         .output()
         .unwrap();
     assert!(

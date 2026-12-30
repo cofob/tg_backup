@@ -411,6 +411,8 @@ pub(crate) async fn execute_local(
         .arg("--dataset")
         .arg(root)
         .arg("worker-task")
+        // One thread for each core would need more address space than the limit of the worker allows.
+        .env("TOKIO_WORKER_THREADS", resources.cpus.max(1).to_string())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
